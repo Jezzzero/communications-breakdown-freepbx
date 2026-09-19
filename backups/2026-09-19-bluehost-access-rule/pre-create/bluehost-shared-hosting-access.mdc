@@ -1,0 +1,140 @@
+---
+description: Authoritative Bluehost shared-hosting access — single multiplexed SSH session, no fixed cooldown, cron ≥15m, 25-process ceiling
+alwaysApply: true
+---
+
+# Bluehost Shared-Hosting Access (Authoritative)
+
+This is the **single authoritative, always-applied** rule for every Bluehost shared/reseller environment used by Comm-Breakdown, including:
+
+- `comm-breakdown.com` and `www.comm-breakdown.com`
+- `stories.comm-breakdown.com`
+- `admin.comm-breakdown.com`, `portal.comm-breakdown.com`, `phone.comm-breakdown.com`
+- Associated cPanel accounts (e.g. user `lbsimlmy` on `box5192.bluehost.com` / `162.241.230.71`)
+- SSH alias `website` when it maps to Bluehost
+- All SSH, SCP, SFTP, rsync-over-SSH, deployment, health-check, log collection, and cron workflows against those hosts
+
+Do **not** create duplicate or contradictory Bluehost access rules. Prefer editing this file over adding a second policy.
+
+Vultr / FreePBX / `api.comm-breakdown.com` (`216.128.157.162`) are **not** Bluehost shared hosting; do not apply the two-SSH-slot or 15-minute cron limits there. Prefer Vultr for frequent, time-critical, or resource-intensive work.
+
+## Mandatory provider limits
+
+1. Shared/Reseller hosting: **≤ 2 simultaneous SSH/shell connections**.
+2. Cron jobs consume a shell-session slot (same environment as SSH).
+3. Each shared-hosting cPanel account: **≤ 25 active processes**.
+4. Bluehost shared-hosting cron: **never more frequent than every 15 minutes**.
+
+## Connection policy (must enforce)
+
+- Allow **only one user-controlled Bluehost SSH connection** at a time.
+- Always preserve the **second** shell slot for cron or emergency recovery.
+- Use **one** multiplexed SSH `ControlMaster` connection.
+- Reuse that connection for commands, transfers, validation, and log collection.
+- Serialize all Bluehost operations with a **host-specific lock** (`scripts/bluehost/bh-ssh.sh` and siblings).
+- Never run SSH, SCP, SFTP, rsync-over-SSH, deployments, tests, or log collection **concurrently** against Bluehost.
+- Never allow multiple agents to open independent Bluehost connections.
+- **One coordinator** owns the Bluehost connection; other agents work locally from collected evidence.
+- Batch commands and file transfers into the fewest possible operations.
+- Do not open separate “test” connections.
+- Do not consume both Bluehost shell slots.
+
+**Wrappers (required entry points):**
+
+- `scripts/bluehost/bh-ssh.sh` — locked, multiplexed remote commands
+- `scripts/bluehost/bh-scp.sh` / `scripts/bluehost/bh-rsync.sh` — transfers on the same ControlMaster
+- `scripts/bluehost/bh-recover.sh` — immediate stale ControlMaster / socket recovery (**no fixed cooldown**)
+- `scripts/bluehost/bh-cron-validate.sh` — reject cron intervals &lt; 15 minutes
+
+Raw `ssh` / `scp` / `rsync` to Bluehost hosts is prohibited unless the wrappers are unavailable and the same lock + single-session invariants are manually upheld and reported.
+
+## No fixed cooldowns
+
+There is **no** mandatory 10-minute, 30-minute, or other time-based cooldown after SSH transport failure.
+
+- Do not `sleep` for provider “cooling.”
+- Do not instruct operators or agents to wait a fixed period before retrying.
+- Remove any wrapper or rule that forces a fixed cooldown.
+- Operating objective: **immediate recovery and continuation** without fixed waiting periods.
+
+## Transport-failure recovery
+
+If SSH, SCP, SFTP, or rsync returns connection closed, reset, timeout, refusal, broken pipe, stale socket, or another transport failure:
+
+1. Stop the failed command.
+2. Record the exact error and timestamp.
+3. Determine whether the ControlMaster or control socket is stale.
+4. Terminate **only** the confirmed stale Bluehost ControlMaster process.
+5. Remove **only** the confirmed stale Bluehost control socket.
+6. Release and reacquire the Bluehost connection lock.
+7. Confirm no other process or agent has an active Bluehost connection.
+8. Establish **one** clean multiplexed SSH connection.
+9. Resume from the last verified checkpoint.
+10. Do not repeat completed work or retransmit files whose hashes already match.
+11. Continue through the recovered multiplexed session.
+
+Do **not** create simultaneous retry attempts, rapid retry loops, background reconnect loops, or multi-agent retries.
+
+If a clean reset still receives a Bluehost-side refusal:
+
+- Confirm the provider-side condition **without** repeatedly opening SSH sessions.
+- Use an already-authorized non-SSH recovery or deployment path if one exists.
+- Preserve all pending work locally.
+- Report the exact provider-side blocker.
+- Never falsely claim that a Bluehost-side block was reset locally.
+
+## Cron requirements
+
+Before adding or changing Bluehost cron:
+
+- Inventory existing cron schedules.
+- Reject any interval shorter than 15 minutes.
+- Stagger jobs to prevent concurrency.
+- Add locking so a second invocation cannot overlap a running invocation.
+- Add explicit execution timeouts.
+- Record start time, completion time, exit status, and failure reason.
+- Never assume a scheduled job completed successfully; validate via durable logs or output.
+- Avoid interactive SSH or deployment during critical cron windows.
+- Keep frequent / time-critical / resource-intensive scheduling on Vultr when practical.
+
+## Process-limit requirements
+
+- Treat **25** active processes as the absolute cPanel ceiling.
+- Prevent overlapping imports, media processing, database work, deployments, cron, and diagnostics.
+- Use bounded concurrency; fail closed when safe capacity cannot be established.
+- Do not begin high-process work when existing process usage is unknown.
+- Move sustained or business-critical processing to Vultr.
+
+## Deployment requirements
+
+Every Bluehost production operation must:
+
+1. Acquire the Bluehost access lock.
+2. Confirm no conflicting connection is active.
+3. Reuse or safely establish the single shared ControlMaster.
+4. Back up every production file being changed.
+5. Record SHA-256 hashes before modification.
+6. Transfer related files in one batch when possible.
+7. Apply the smallest necessary change.
+8. Validate through the same multiplexed session.
+9. Record SHA-256 hashes after modification.
+10. Preserve rollback artifacts.
+11. Close cleanly and release the lock.
+12. Report connection count, cron risk, process risk, validation evidence, and rollback readiness.
+
+## Absolutely prohibited
+
+Never:
+
+- Use two user-controlled Bluehost SSH sessions.
+- Run parallel Bluehost SSH or transfer commands.
+- Allow separate agents to connect independently.
+- Create aggressive or simultaneous retry loops.
+- Impose a fixed cooldown.
+- Schedule Bluehost cron more frequently than every 15 minutes.
+- Permit overlapping cron executions.
+- Ignore the 25-process limit.
+- Deploy without backups, hashes, validation, and rollback artifacts.
+- Restart an entire operation when checkpointed recovery is possible.
+- Claim success without durable evidence.
+- Expose credentials, private keys, tokens, passwords, or host secrets in rules, commits, logs, or chat.
